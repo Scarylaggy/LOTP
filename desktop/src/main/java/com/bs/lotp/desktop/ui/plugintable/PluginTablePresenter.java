@@ -1,5 +1,6 @@
 package com.bs.lotp.desktop.ui.plugintable;
 
+import com.bs.lotp.desktop.ui.plugintable.cols.StatusColumn;
 import javafx.scene.control.TableView;
 
 import java.util.List;
@@ -18,7 +19,13 @@ public class PluginTablePresenter {
 
     public PluginTablePresenter() {
         view = new PluginTableView(model.sorted(), this::onSelection);
+        model.sorted().sort( this::initSort );
     }
+
+    private int initSort(PluginRow o1, PluginRow o2) {
+        return o2.status().compareTo(o1.status());
+    }
+
 
     public TableView<PluginRow> node() {
         return view.node();
@@ -33,6 +40,10 @@ public class PluginTablePresenter {
 
     public void setRows(List<PluginRow> rows) {
         model.setRows(rows);
+    }
+
+    public PluginRow find(long uid) {
+        return model.find(uid);
     }
 
     public void replaceRow(PluginRow replacement) {

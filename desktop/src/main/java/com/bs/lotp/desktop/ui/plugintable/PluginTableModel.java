@@ -17,12 +17,18 @@ public class PluginTableModel {
 
     public static final String ALL_CATEGORIES = "All categories";
 
-    private final ObservableList<PluginRow> rows = FXCollections.observableArrayList();
-    private final FilteredList<PluginRow> filtered = new FilteredList<>(rows, row -> true);
-    private final SortedList<PluginRow> sorted = new SortedList<>(filtered);
+    private final ObservableList<PluginRow> rows;
+    private final FilteredList<PluginRow> filtered;
+    private final SortedList<PluginRow> sorted;
 
     private String query = "";
     private String category = ALL_CATEGORIES;
+
+    public PluginTableModel() {
+        rows = FXCollections.observableArrayList();
+        filtered = new FilteredList<>(rows, _ -> true);
+        sorted = new SortedList<>(filtered);
+    }
 
     /**
      * Live-filtered view of the rows, for the {@code TableView} to observe.
@@ -45,6 +51,15 @@ public class PluginTableModel {
 
     public void setRows(List<PluginRow> fresh) {
         rows.setAll(fresh);
+    }
+
+    public PluginRow find(long uid) {
+        for (PluginRow row : rows) {
+            if (row.plugin().uid() == uid) {
+                return row;
+            }
+        }
+        return null;
     }
 
     public void replaceRow(PluginRow replacement) {

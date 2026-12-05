@@ -37,10 +37,11 @@ public class StatusColumn extends AbstractPluginColumn<PluginRow> {
                     return;
                 }
                 pill.setText(row.status().text);
-                pill.getStyleClass().removeAll("pill-none", "pill-installed", "pill-update");
+                pill.getStyleClass().removeAll("pill-none", "pill-installed", "pill-update", "pill-unavailable");
                 switch (row.status()) {
                     case INSTALLED -> pill.getStyleClass().add("pill-installed");
                     case UPDATE_AVAILABLE -> pill.getStyleClass().add("pill-update");
+                    case UNAVAILABLE -> pill.getStyleClass().add("pill-unavailable");
                     default -> pill.getStyleClass().add("pill-none");
                 }
                 setGraphic(pill);

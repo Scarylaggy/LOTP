@@ -1,6 +1,7 @@
 package com.bs.lotp.desktop;
 
 import com.bs.lotp.desktop.feed.PluginFeedService;
+import com.bs.lotp.desktop.feed.PluginHistoryService;
 import com.bs.lotp.desktop.local.InstalledStore;
 import com.bs.lotp.desktop.local.PluginInstaller;
 import com.bs.lotp.desktop.settings.PluginPaths;
@@ -23,7 +24,8 @@ public class DesktopApp extends Application {
     private ConfigurableApplicationContext context;
     private Stage stage;
 
-    public static void main(String[] args) {
+
+    static void main(String[] args) {
         launch(args);
     }
 
@@ -40,10 +42,11 @@ public class DesktopApp extends Application {
         PluginsView view = new PluginsView(
                 stage,
                 context.getBean(PluginFeedService.class),
+                context.getBean(PluginHistoryService.class),
                 context.getBean(PluginInstaller.class),
                 context.getBean(InstalledStore.class),
                 context.getBean(PluginPaths.class));
-        stage.setTitle("LOTP — Lord of the Plugins");
+        stage.setTitle("LOTP - Lord of the Plugins");
         double[] bounds = restoreBounds(stage);
         double width = bounds == null ? 1100 : bounds[2];
         double height = bounds == null ? 680 : bounds[3];
