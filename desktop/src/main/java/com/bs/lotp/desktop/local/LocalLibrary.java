@@ -139,7 +139,6 @@ public final class LocalLibrary {
             String name,
             String author,
             String version,
-            /** Top-level entry (dir or file) relative to the Plugins folder. */
             String topLevelDir) {
     }
 }

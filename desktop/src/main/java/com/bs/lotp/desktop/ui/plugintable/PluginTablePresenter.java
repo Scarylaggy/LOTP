@@ -19,11 +19,6 @@ public class PluginTablePresenter {
 
     public PluginTablePresenter() {
         view = new PluginTableView(model.sorted(), this::onSelection);
-        model.sorted().sort( this::initSort );
-    }
-
-    private int initSort(PluginRow o1, PluginRow o2) {
-        return o2.status().compareTo(o1.status());
     }
 
 
@@ -48,9 +43,28 @@ public class PluginTablePresenter {
 
     public void replaceRow(PluginRow replacement) {
         model.replaceRow(replacement);
+        selectByUid(replacement.plugin().uid());
+    }
+
+    /**
+     * Replaces a row from a background status refresh. Keeps the selection
+     * only when the changed row was already selected, so an availability check
+     * running in the background cannot hijack the user's selection.
+     */
+    public void updateRow(PluginRow replacement) {
+        PluginRow selected = selected();
+        boolean wasSelected = selected != null
+                && selected.plugin().uid() == replacement.plugin().uid();
+        model.replaceRow(replacement);
+        if (wasSelected) {
+            selectByUid(replacement.plugin().uid());
+        }
+    }
+
+    private void selectByUid(long uid) {
         var items = model.sorted();
         for (int i = 0; i < items.size(); i++) {
-            if (items.get(i).plugin().uid() == replacement.plugin().uid()) {
+            if (items.get(i).plugin().uid() == uid) {
                 view.node().getSelectionModel().select(i);
                 return;
             }

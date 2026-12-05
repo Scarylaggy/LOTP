@@ -36,10 +36,6 @@ public class InstalledStore {
         this.stateFile = configDir.resolve("installed.json");
     }
 
-    public static List<String> copyOf(List<String> dirs) {
-        return new ArrayList<>(dirs);
-    }
-
     public synchronized Map<Long, InstalledEntry> load() throws IOException {
         if (!Files.isRegularFile(stateFile)) {
             return new LinkedHashMap<>();

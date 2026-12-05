@@ -6,6 +6,7 @@ import com.bs.lotp.desktop.ui.plugintable.cols.StatusColumn;
 import com.bs.lotp.desktop.ui.plugintable.cols.TextColumn;
 import javafx.collections.transformation.SortedList;
 import javafx.scene.control.SelectionMode;
+import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 
 import java.time.Instant;
@@ -46,7 +47,12 @@ public class PluginTableView {
         table.getColumns().add(new RowColumn("Size", 90,
                 row -> row.plugin().sizeText(),
                 Comparator.comparingLong(row -> row.plugin().size())));
-        table.getColumns().add(new StatusColumn());
+        StatusColumn status = new StatusColumn();
+        table.getColumns().add(status);
+
+        // Default order: Update available, Installed, Not available, Not installed.
+        status.setSortType(TableColumn.SortType.ASCENDING);
+        table.getSortOrder().add(status);
 
         table.getSelectionModel().selectedItemProperty()
                 .addListener((obs, old, row) -> onSelection.accept(row));

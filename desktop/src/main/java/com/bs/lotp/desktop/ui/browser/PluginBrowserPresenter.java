@@ -152,7 +152,7 @@ public class PluginBrowserPresenter {
             view.showDetail("Select a plugin", "");
         } else {
             showDetail(row);
-            checkAvailability(row);
+            checkAvailability(row, true);
         }
         updateButtonStates();
     }
@@ -165,7 +165,7 @@ public class PluginBrowserPresenter {
                 + "  ·  " + row.plugin().author(), row.plugin().description() + unavailable);
     }
 
-    private void checkAvailability(PluginRow row) {
+    private void checkAvailability(PluginRow row, boolean announce) {
         if (row.status() == Status.INSTALLED) {
             return;
         }
@@ -196,12 +196,29 @@ public class PluginBrowserPresenter {
                     restoreAvailability(plugin);
                 } else {
                     markUnavailable(plugin);
-                    model.setStatusText(plugin.name() + " " + plugin.version()
-                            + " is awaiting approval on lotrointerface.com and cannot be downloaded yet.");
+                    if (announce) {
+                        model.setStatusText(plugin.name() + " " + plugin.version()
+                                + " is awaiting approval on lotrointerface.com and cannot be downloaded yet.");
+                    }
                 }
             });
             updateButtonStates();
         }, Platform::runLater);
+    }
+
+    /**
+     * Checks every row that currently advertises an update, so a feed version
+     * whose file is still awaiting approval is shown as unavailable right after
+     * the list loads instead of only after the row is clicked. Only update
+     * candidates are checked eagerly; uninstalled entries stay lazy to avoid
+     * one request per feed item.
+     */
+    private void verifyUpdateAvailability(List<PluginRow> rows) {
+        for (PluginRow row : rows) {
+            if (row.status() == Status.UPDATE_AVAILABLE) {
+                checkAvailability(row, false);
+            }
+        }
     }
 
     private PluginRow withKnownAvailability(PluginRow row) {
@@ -239,7 +256,11 @@ public class PluginBrowserPresenter {
         if (current == null || current.status() == Status.UNAVAILABLE) {
             return;
         }
-        table.replaceRow(new PluginRow(current.plugin(), current.installed(), Status.UNAVAILABLE));
+        PluginRow replacement = new PluginRow(current.plugin(), current.installed(), Status.UNAVAILABLE);
+        table.updateRow(replacement);
+        if (isSelected(plugin)) {
+            showDetail(replacement);
+        }
     }
 
     private void restoreAvailability(PluginInfo plugin) {
@@ -247,15 +268,25 @@ public class PluginBrowserPresenter {
         if (current == null || current.status() != Status.UNAVAILABLE) {
             return;
         }
-        table.replaceRow(PluginRow.of(current.plugin(), current.installed()));
+        PluginRow replacement = PluginRow.of(current.plugin(), current.installed());
+        table.updateRow(replacement);
+        if (isSelected(plugin)) {
+            showDetail(replacement);
+        }
+    }
+
+    private boolean isSelected(PluginInfo plugin) {
+        PluginRow selected = table == null ? null : table.selected();
+        return selected != null && selected.plugin().uid() == plugin.uid();
     }
 
     private void refresh() {
         setBusy(true, "Downloading plugin list...");
         runAsync(feed::fetch, plugins -> {
+            List<PluginRow> fresh;
             try {
                 Map<Long, InstalledStore.InstalledEntry> installed = reconcile(plugins);
-                List<PluginRow> fresh = plugins.stream()
+                fresh = plugins.stream()
                         .sorted(Comparator.comparing(PluginInfo::name, String.CASE_INSENSITIVE_ORDER))
                         .map(p -> withKnownAvailability(PluginRow.of(p, installed.get(p.uid()))))
                         .toList();
@@ -274,6 +305,7 @@ public class PluginBrowserPresenter {
             }
             setBusy(false, null);
             updateButtonStates();
+            verifyUpdateAvailability(fresh);
         }, "Refreshing plugin list");
     }
 
@@ -389,9 +421,12 @@ public class PluginBrowserPresenter {
     }
 
     /**
-     * Trusts the disk: drops store entries whose folders are gone, adopts
-     * plugins found locally but installed outside the app, and syncs the
-     * stored version when files were changed by hand.
+     * Trusts the disk: drops store entries whose folders are gone and adopts
+     * plugins found locally but installed outside the app. The install record
+     * is authoritative for the feed release: a plugin descriptor's internal
+     * version may use a different numbering scheme than the feed (Muzzle ships
+     * feed version {@code v1.4.041} with descriptor version {@code 1.4.0}), so
+     * it must never overwrite the recorded feed version.
      */
     private Map<Long, InstalledStore.InstalledEntry> reconcile(List<PluginInfo> plugins) throws IOException {
         Map<Long, InstalledStore.InstalledEntry> installed = store.load();
@@ -419,16 +454,10 @@ public class PluginBrowserPresenter {
             }
             LocalLibrary.LocalPlugin found = match.get();
             InstalledStore.InstalledEntry existing = installed.get(plugin.uid());
-            if (existing == null) {
-                long feedEpoch = plugin.updated() == null ? 0 : plugin.updated().getEpochSecond();
-                installed.put(plugin.uid(), new InstalledStore.InstalledEntry(
-                        plugin.uid(), plugin.name(), found.version(), feedEpoch,
-                        java.time.Instant.now(), List.of(found.topLevelDir())));
-                changed = true;
-            } else if (!found.version().equals(existing.version())) {
-                installed.put(plugin.uid(), new InstalledStore.InstalledEntry(
-                        existing.uid(), existing.name(), found.version(), existing.feedUpdated(),
-                        existing.installedAt(), existing.topLevelDirs()));
+            InstalledStore.InstalledEntry replacement =
+                    adoptOrHeal(plugin, existing, found, Instant.now());
+            if (replacement != null) {
+                installed.put(plugin.uid(), replacement);
                 changed = true;
             }
         }
@@ -436,6 +465,48 @@ public class PluginBrowserPresenter {
             store.save(installed);
         }
         return installed;
+    }
+
+    /**
+     * Decides whether a local plugin needs a new or corrected store entry.
+     * Returns {@code null} when the existing record is already authoritative.
+     */
+    static InstalledStore.InstalledEntry adoptOrHeal(
+            PluginInfo plugin,
+            InstalledStore.InstalledEntry existing,
+            LocalLibrary.LocalPlugin found,
+            Instant now) {
+        long feedEpoch = plugin.updated() == null ? 0 : plugin.updated().getEpochSecond();
+        if (existing == null) {
+            // Adopt with the feed identity, not the descriptor version.
+            return new InstalledStore.InstalledEntry(
+                    plugin.uid(), plugin.name(), plugin.version(), feedEpoch,
+                    now, List.of(found.topLevelDir()));
+        }
+        if (feedEpoch > 0 && existing.feedUpdated() == feedEpoch
+                && existing.version().equals(found.version())
+                && sameReleaseNumbering(found.version(), plugin.version())
+                && !LocalLibrary.normalizedVersion(existing.version())
+                        .equals(LocalLibrary.normalizedVersion(plugin.version()))) {
+            // The record belongs to the current feed release but an older build
+            // copied the descriptor version over the recorded feed version.
+            // Restore the feed version so it cannot look like a permanent update.
+            return new InstalledStore.InstalledEntry(
+                    existing.uid(), existing.name(), plugin.version(), existing.feedUpdated(),
+                    existing.installedAt(), existing.topLevelDirs());
+        }
+        return null;
+    }
+
+    /**
+     * True when two version strings are plausibly the same release with
+     * different numbering, e.g. feed {@code v1.4.041} vs descriptor {@code 1.4.0}.
+     */
+    private static boolean sameReleaseNumbering(String descriptorVersion, String feedVersion) {
+        String descriptor = LocalLibrary.normalizedVersion(descriptorVersion);
+        String feed = LocalLibrary.normalizedVersion(feedVersion);
+        return !descriptor.isEmpty() && !feed.isEmpty()
+                && (feed.startsWith(descriptor) || descriptor.startsWith(feed));
     }
 
     // --- Helpers ---
