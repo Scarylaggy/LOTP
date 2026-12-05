@@ -1,6 +1,8 @@
 package com.bs.lotp.desktop.local;
 
+import com.bs.lotp.desktop.feed.PluginHistoryService.HistoryEntry;
 import com.bs.lotp.desktop.feed.PluginInfo;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -29,6 +31,29 @@ public class PluginInstaller {
 
     public PluginInstaller(RestClient.Builder builder) {
         this.client = builder.build();
+    }
+
+    /**
+     * Cheap pre-flight for the download URL. lotrointerface serves an HTML page
+     * (instead of the zip) while a newly uploaded file is still awaiting
+     * approval, so an HTML response means "not downloadable yet".
+     */
+    public boolean isDownloadAvailable(PluginInfo plugin) throws IOException {
+        try {
+            var response = client.head().uri(plugin.fileUrl()).retrieve().toBodilessEntity();
+            MediaType contentType = response.getHeaders().getContentType();
+            return contentType == null || !MediaType.TEXT_HTML.isCompatibleWith(contentType);
+        } catch (RestClientException e) {
+            throw new IOException("Availability check failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static boolean isZip(byte[] data) {
+        return data.length >= 4
+                && data[0] == 'P' && data[1] == 'K'
+                && ((data[2] == 3 && data[3] == 4)
+                || (data[2] == 5 && data[3] == 6)
+                || (data[2] == 7 && data[3] == 8));
     }
 
     private static void verifyMd5(Path file, String expected) throws IOException {
@@ -75,19 +100,7 @@ public class PluginInstaller {
     }
 
     public Path download(PluginInfo plugin, Path destDir) throws IOException {
-        Files.createDirectories(destDir);
-        String fileName = plugin.fileName().isBlank() ? "plugin-" + plugin.uid() + ".zip" : plugin.fileName();
-        Path dest = destDir.resolve(sanitize(fileName));
-        byte[] data;
-        try {
-            data = client.get().uri(plugin.fileUrl()).retrieve().body(byte[].class);
-        } catch (RestClientException e) {
-            throw new IOException("Download failed: " + e.getMessage(), e);
-        }
-        if (data == null || data.length == 0) {
-            throw new IOException("Download returned an empty body");
-        }
-        Files.write(dest, data);
+        Path dest = fetchZip(plugin.fileUrl(), plugin.fileName(), plugin.uid(), plugin.name(), destDir);
         if (plugin.size() > 0 && Files.size(dest) != plugin.size()) {
             Files.deleteIfExists(dest);
             throw new IOException("Size mismatch: expected " + plugin.size() + " bytes");
@@ -95,6 +108,33 @@ public class PluginInstaller {
         if (!plugin.md5().isBlank()) {
             verifyMd5(dest, plugin.md5());
         }
+        return dest;
+    }
+
+    public Path downloadFromHistory(PluginInfo plugin, HistoryEntry entry, Path destDir) throws IOException {
+        return fetchZip(entry.url(), entry.fileName(), plugin.uid(),
+                plugin.name() + " " + entry.version(), destDir);
+    }
+
+    private Path fetchZip(String url, String fileName, long uid, String label, Path destDir) throws IOException {
+        Files.createDirectories(destDir);
+        String resolvedName = fileName.isBlank() ? "plugin-" + uid + ".zip" : fileName;
+        Path dest = destDir.resolve(sanitize(resolvedName));
+        byte[] data;
+        try {
+            data = client.get().uri(url).retrieve().body(byte[].class);
+        } catch (RestClientException e) {
+            throw new IOException("Download failed: " + e.getMessage(), e);
+        }
+        if (data == null || data.length == 0) {
+            throw new IOException("Download returned an empty body");
+        }
+        if (!isZip(data)) {
+            Files.deleteIfExists(dest);
+            throw new IOException("Download did not return a zip file. " + label
+                    + " may still be awaiting approval on lotrointerface.com.");
+        }
+        Files.write(dest, data);
         return dest;
     }
 
@@ -153,8 +193,13 @@ public class PluginInstaller {
 
     public InstalledStore.InstalledEntry recordInstall(
             PluginInfo plugin, List<String> topLevelDirs) {
+        return recordInstall(plugin, plugin.version(), topLevelDirs);
+    }
+
+    public InstalledStore.InstalledEntry recordInstall(
+            PluginInfo plugin, String version, List<String> topLevelDirs) {
         return new InstalledStore.InstalledEntry(
-                plugin.uid(), plugin.name(), plugin.version(),
+                plugin.uid(), plugin.name(), version,
                 plugin.updated() == null ? 0 : plugin.updated().getEpochSecond(),
                 Instant.now(), topLevelDirs);
     }

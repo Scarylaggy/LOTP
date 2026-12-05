@@ -194,6 +194,11 @@
     -fx-text-fill: #fbbf24;
 }
 
+.pill-unavailable {
+    -fx-background-color: #3a2028;
+    -fx-text-fill: #f87171;
+}
+
 /* --- Detail card --- */
 .card {
     -fx-background-color: #1b1e26;

@@ -1,6 +1,8 @@
 package com.bs.lotp.desktop.ui.browser;
 
 import com.bs.lotp.desktop.feed.PluginFeedService;
+import com.bs.lotp.desktop.feed.PluginHistoryService;
+import com.bs.lotp.desktop.feed.PluginHistoryService.HistoryEntry;
 import com.bs.lotp.desktop.feed.PluginInfo;
 import com.bs.lotp.desktop.local.InstalledStore;
 import com.bs.lotp.desktop.local.LocalLibrary;
@@ -14,10 +16,15 @@ import com.bs.lotp.desktop.ui.plugintable.PluginTablePresenter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -42,12 +49,20 @@ public class PluginBrowserPresenter {
         T run() throws Exception;
     }
 
+    private record Availability(boolean downloadable, Instant checkedAt) {
+    }
+
+    private static final Duration AVAILABILITY_TTL = Duration.ofMinutes(5);
+
     private final Stage owner;
     private final PluginFeedService feed;
+    private final PluginHistoryService history;
     private final PluginInstaller installer;
     private final InstalledStore store;
     private final PluginPaths paths;
     private final PluginBrowserModel model = new PluginBrowserModel();
+    private final Map<String, Availability> availability = new HashMap<>();
+    private final Set<String> checkingAvailability = new HashSet<>();
 
     private PluginBrowserView view;
     private PluginTablePresenter table;
@@ -56,11 +71,13 @@ public class PluginBrowserPresenter {
     public PluginBrowserPresenter(
             Stage owner,
             PluginFeedService feed,
+            PluginHistoryService history,
             PluginInstaller installer,
             InstalledStore store,
             PluginPaths paths) {
         this.owner = owner;
         this.feed = feed;
+        this.history = history;
         this.installer = installer;
         this.store = store;
         this.paths = paths;
@@ -105,6 +122,7 @@ public class PluginBrowserPresenter {
                         uninstall(row);
                     }
                 }),
+                () -> selected().ifPresent(this::showHistory),
                 this::chooseFolder,
                 () -> applyTheme(theme == UiTheme.LIGHT ? UiTheme.DARK : UiTheme.LIGHT),
                 table::setSearchQuery,
@@ -133,20 +151,144 @@ public class PluginBrowserPresenter {
         if (row == null) {
             view.showDetail("Select a plugin", "");
         } else {
-            view.showDetail(row.plugin().name() + " " + row.plugin().version()
-                    + "  ·  " + row.plugin().author(), row.plugin().description());
+            showDetail(row);
+            checkAvailability(row, true);
         }
         updateButtonStates();
+    }
+
+    private void showDetail(PluginRow row) {
+        String unavailable = isKnownUnavailable(row.plugin())
+                ? "\n\nNot available yet: the newest version is awaiting approval on lotrointerface.com."
+                : "";
+        view.showDetail(row.plugin().name() + " " + row.plugin().version()
+                + "  ·  " + row.plugin().author(), row.plugin().description() + unavailable);
+    }
+
+    private void checkAvailability(PluginRow row, boolean announce) {
+        if (row.status() == Status.INSTALLED) {
+            return;
+        }
+        PluginInfo plugin = row.plugin();
+        String key = availabilityKey(plugin);
+        Availability cached = cachedAvailability(plugin);
+        if (cached != null) {
+            if (!cached.downloadable() && row.status() != Status.UNAVAILABLE) {
+                markUnavailable(plugin);
+            }
+            return;
+        }
+        if (!checkingAvailability.add(key)) {
+            return;
+        }
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return Optional.of(installer.isDownloadAvailable(plugin));
+            } catch (Exception e) {
+                System.err.println("lotp: availability check failed: " + e);
+                return Optional.<Boolean>empty();
+            }
+        }).thenAcceptAsync(result -> {
+            checkingAvailability.remove(key);
+            result.ifPresent(downloadable -> {
+                availability.put(key, new Availability(downloadable, Instant.now()));
+                if (downloadable) {
+                    restoreAvailability(plugin);
+                } else {
+                    markUnavailable(plugin);
+                    if (announce) {
+                        model.setStatusText(plugin.name() + " " + plugin.version()
+                                + " is awaiting approval on lotrointerface.com and cannot be downloaded yet.");
+                    }
+                }
+            });
+            updateButtonStates();
+        }, Platform::runLater);
+    }
+
+    /**
+     * Checks every row that currently advertises an update, so a feed version
+     * whose file is still awaiting approval is shown as unavailable right after
+     * the list loads instead of only after the row is clicked. Only update
+     * candidates are checked eagerly; uninstalled entries stay lazy to avoid
+     * one request per feed item.
+     */
+    private void verifyUpdateAvailability(List<PluginRow> rows) {
+        for (PluginRow row : rows) {
+            if (row.status() == Status.UPDATE_AVAILABLE) {
+                checkAvailability(row, false);
+            }
+        }
+    }
+
+    private PluginRow withKnownAvailability(PluginRow row) {
+        Availability cached = cachedAvailability(row.plugin());
+        if (cached != null && !cached.downloadable() && row.status() != Status.INSTALLED) {
+            return new PluginRow(row.plugin(), row.installed(), Status.UNAVAILABLE);
+        }
+        return row;
+    }
+
+    private boolean isKnownUnavailable(PluginInfo plugin) {
+        Availability cached = cachedAvailability(plugin);
+        return cached != null && !cached.downloadable();
+    }
+
+    private Availability cachedAvailability(PluginInfo plugin) {
+        String key = availabilityKey(plugin);
+        Availability cached = availability.get(key);
+        if (cached == null) {
+            return null;
+        }
+        if (Duration.between(cached.checkedAt(), Instant.now()).compareTo(AVAILABILITY_TTL) > 0) {
+            availability.remove(key);
+            return null;
+        }
+        return cached;
+    }
+
+    private static String availabilityKey(PluginInfo plugin) {
+        return plugin.uid() + "|" + plugin.version() + "|" + plugin.fileUrl();
+    }
+
+    private void markUnavailable(PluginInfo plugin) {
+        PluginRow current = table == null ? null : table.find(plugin.uid());
+        if (current == null || current.status() == Status.UNAVAILABLE) {
+            return;
+        }
+        PluginRow replacement = new PluginRow(current.plugin(), current.installed(), Status.UNAVAILABLE);
+        table.updateRow(replacement);
+        if (isSelected(plugin)) {
+            showDetail(replacement);
+        }
+    }
+
+    private void restoreAvailability(PluginInfo plugin) {
+        PluginRow current = table == null ? null : table.find(plugin.uid());
+        if (current == null || current.status() != Status.UNAVAILABLE) {
+            return;
+        }
+        PluginRow replacement = PluginRow.of(current.plugin(), current.installed());
+        table.updateRow(replacement);
+        if (isSelected(plugin)) {
+            showDetail(replacement);
+        }
+    }
+
+    private boolean isSelected(PluginInfo plugin) {
+        PluginRow selected = table == null ? null : table.selected();
+        return selected != null && selected.plugin().uid() == plugin.uid();
     }
 
     private void refresh() {
         setBusy(true, "Downloading plugin list...");
         runAsync(feed::fetch, plugins -> {
+            List<PluginRow> fresh;
             try {
                 Map<Long, InstalledStore.InstalledEntry> installed = reconcile(plugins);
-                List<PluginRow> fresh = plugins.stream()
+                fresh = plugins.stream()
                         .sorted(Comparator.comparing(PluginInfo::name, String.CASE_INSENSITIVE_ORDER))
-                        .map(p -> PluginRow.of(p, installed.get(p.uid())))
+                        .map(p -> withKnownAvailability(PluginRow.of(p, installed.get(p.uid()))))
                         .toList();
                 table.setRows(fresh);
                 TreeSet<String> categories = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
@@ -163,11 +305,12 @@ public class PluginBrowserPresenter {
             }
             setBusy(false, null);
             updateButtonStates();
+            verifyUpdateAvailability(fresh);
         }, "Refreshing plugin list");
     }
 
     private void install(PluginRow row) {
-        if (!ensureFolder()) {
+        if (!ensureFolder() || !ensureDownloadable(row)) {
             return;
         }
         Path pluginsDir = model.getPluginsDir();
@@ -192,16 +335,16 @@ public class PluginBrowserPresenter {
     }
 
     private void update(PluginRow row) {
-        if (!ensureFolder() || row.installed() == null) {
+        if (!ensureFolder() || row.installed() == null || !ensureDownloadable(row)) {
             return;
         }
         Path pluginsDir = model.getPluginsDir();
         setBusy(true, "Updating " + row.plugin().name() + "...");
         runAsync(() -> {
-            installer.uninstall(pluginsDir, row.installed());
             Path tmp = paths.configDir().resolve("downloads");
             Path zip = installer.download(row.plugin(), tmp);
             try {
+                installer.uninstall(pluginsDir, row.installed());
                 List<String> top = installer.installZip(zip, pluginsDir);
                 InstalledStore.InstalledEntry entry = installer.recordInstall(row.plugin(), top);
                 store.put(entry);
@@ -215,6 +358,46 @@ public class PluginBrowserPresenter {
             model.setStatusText("Updated " + row.plugin().name() + " to " + row.plugin().version());
             updateButtonStates();
         }, "Updating " + row.plugin().name());
+    }
+
+    private void showHistory(PluginRow row) {
+        setBusy(true, "Loading version history for " + row.plugin().name() + "...");
+        runAsync(() -> history.fetch(row.plugin()), entries -> {
+            setBusy(false, null);
+            view.chooseHistoryVersion(row.plugin().name(), entries)
+                    .ifPresent(entry -> installHistoryVersion(row, entry));
+        }, "Loading version history for " + row.plugin().name());
+    }
+
+    private void installHistoryVersion(PluginRow row, HistoryEntry entry) {
+        if (!ensureFolder()) {
+            return;
+        }
+        PluginRow current = table.find(row.plugin().uid());
+        InstalledStore.InstalledEntry previous = current == null ? row.installed() : current.installed();
+        Path pluginsDir = model.getPluginsDir();
+        setBusy(true, "Installing " + row.plugin().name() + " " + entry.version() + "...");
+        runAsync(() -> {
+            Path tmp = paths.configDir().resolve("downloads");
+            Path zip = installer.downloadFromHistory(row.plugin(), entry, tmp);
+            try {
+                if (previous != null) {
+                    installer.uninstall(pluginsDir, previous);
+                }
+                List<String> top = installer.installZip(zip, pluginsDir);
+                InstalledStore.InstalledEntry installed =
+                        installer.recordInstall(row.plugin(), entry.version(), top);
+                store.put(installed);
+                return installed;
+            } finally {
+                Files.deleteIfExists(zip);
+            }
+        }, installed -> {
+            table.replaceRow(withKnownAvailability(PluginRow.of(row.plugin(), installed)));
+            setBusy(false, null);
+            model.setStatusText("Installed " + row.plugin().name() + " " + entry.version());
+            updateButtonStates();
+        }, "Installing " + row.plugin().name() + " " + entry.version());
     }
 
     private void uninstall(PluginRow row) {
@@ -238,9 +421,12 @@ public class PluginBrowserPresenter {
     }
 
     /**
-     * Trusts the disk: drops store entries whose folders are gone, adopts
-     * plugins found locally but installed outside the app, and syncs the
-     * stored version when files were changed by hand.
+     * Trusts the disk: drops store entries whose folders are gone and adopts
+     * plugins found locally but installed outside the app. The install record
+     * is authoritative for the feed release: a plugin descriptor's internal
+     * version may use a different numbering scheme than the feed (Muzzle ships
+     * feed version {@code v1.4.041} with descriptor version {@code 1.4.0}), so
+     * it must never overwrite the recorded feed version.
      */
     private Map<Long, InstalledStore.InstalledEntry> reconcile(List<PluginInfo> plugins) throws IOException {
         Map<Long, InstalledStore.InstalledEntry> installed = store.load();
@@ -268,16 +454,10 @@ public class PluginBrowserPresenter {
             }
             LocalLibrary.LocalPlugin found = match.get();
             InstalledStore.InstalledEntry existing = installed.get(plugin.uid());
-            if (existing == null) {
-                long feedEpoch = plugin.updated() == null ? 0 : plugin.updated().getEpochSecond();
-                installed.put(plugin.uid(), new InstalledStore.InstalledEntry(
-                        plugin.uid(), plugin.name(), found.version(), feedEpoch,
-                        java.time.Instant.now(), List.of(found.topLevelDir())));
-                changed = true;
-            } else if (!found.version().equals(existing.version())) {
-                installed.put(plugin.uid(), new InstalledStore.InstalledEntry(
-                        existing.uid(), existing.name(), found.version(), existing.feedUpdated(),
-                        existing.installedAt(), existing.topLevelDirs()));
+            InstalledStore.InstalledEntry replacement =
+                    adoptOrHeal(plugin, existing, found, Instant.now());
+            if (replacement != null) {
+                installed.put(plugin.uid(), replacement);
                 changed = true;
             }
         }
@@ -285,6 +465,48 @@ public class PluginBrowserPresenter {
             store.save(installed);
         }
         return installed;
+    }
+
+    /**
+     * Decides whether a local plugin needs a new or corrected store entry.
+     * Returns {@code null} when the existing record is already authoritative.
+     */
+    static InstalledStore.InstalledEntry adoptOrHeal(
+            PluginInfo plugin,
+            InstalledStore.InstalledEntry existing,
+            LocalLibrary.LocalPlugin found,
+            Instant now) {
+        long feedEpoch = plugin.updated() == null ? 0 : plugin.updated().getEpochSecond();
+        if (existing == null) {
+            // Adopt with the feed identity, not the descriptor version.
+            return new InstalledStore.InstalledEntry(
+                    plugin.uid(), plugin.name(), plugin.version(), feedEpoch,
+                    now, List.of(found.topLevelDir()));
+        }
+        if (feedEpoch > 0 && existing.feedUpdated() == feedEpoch
+                && existing.version().equals(found.version())
+                && sameReleaseNumbering(found.version(), plugin.version())
+                && !LocalLibrary.normalizedVersion(existing.version())
+                        .equals(LocalLibrary.normalizedVersion(plugin.version()))) {
+            // The record belongs to the current feed release but an older build
+            // copied the descriptor version over the recorded feed version.
+            // Restore the feed version so it cannot look like a permanent update.
+            return new InstalledStore.InstalledEntry(
+                    existing.uid(), existing.name(), plugin.version(), existing.feedUpdated(),
+                    existing.installedAt(), existing.topLevelDirs());
+        }
+        return null;
+    }
+
+    /**
+     * True when two version strings are plausibly the same release with
+     * different numbering, e.g. feed {@code v1.4.041} vs descriptor {@code 1.4.0}.
+     */
+    private static boolean sameReleaseNumbering(String descriptorVersion, String feedVersion) {
+        String descriptor = LocalLibrary.normalizedVersion(descriptorVersion);
+        String feed = LocalLibrary.normalizedVersion(feedVersion);
+        return !descriptor.isEmpty() && !feed.isEmpty()
+                && (feed.startsWith(descriptor) || descriptor.startsWith(feed));
     }
 
     // --- Helpers ---
@@ -299,10 +521,12 @@ public class PluginBrowserPresenter {
         }
         PluginRow row = table == null ? null : table.selected();
         boolean hasFolder = model.getPluginsDir() != null;
+        boolean checking = row != null && checkingAvailability.contains(availabilityKey(row.plugin()));
         view.setActionsEnabled(
-                row != null && row.status() == Status.NOT_INSTALLED && hasFolder,
-                row != null && row.status() == Status.UPDATE_AVAILABLE && hasFolder,
-                row != null && row.status() != Status.NOT_INSTALLED);
+                row != null && !checking && row.status() == Status.NOT_INSTALLED && hasFolder,
+                row != null && !checking && row.status() == Status.UPDATE_AVAILABLE && hasFolder,
+                row != null && row.installed() != null,
+                row != null);
     }
 
     private boolean ensureFolder() {
@@ -310,6 +534,17 @@ public class PluginBrowserPresenter {
             chooseFolder();
         }
         return model.getPluginsDir() != null;
+    }
+
+    private boolean ensureDownloadable(PluginRow row) {
+        if (!isKnownUnavailable(row.plugin())) {
+            return true;
+        }
+        markUnavailable(row.plugin());
+        model.setStatusText(row.plugin().name() + " " + row.plugin().version()
+                + " is awaiting approval on lotrointerface.com and cannot be downloaded yet.");
+        updateButtonStates();
+        return false;
     }
 
     private void resolveFolder() {

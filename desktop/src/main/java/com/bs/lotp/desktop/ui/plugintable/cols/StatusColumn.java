@@ -9,8 +9,9 @@ import javafx.scene.control.TableCell;
 import java.util.Comparator;
 
 /**
- * Status pill column. Carries the row as its value so sorting follows status
- * order (not installed → installed → update available) instead of pill text.
+ * Status pill column. Carries the row as its value so sorting follows
+ * {@link com.bs.lotp.desktop.ui.Status#sortRank()} (update available → installed →
+ * unavailable → not installed) instead of pill text.
  */
 public class StatusColumn extends AbstractPluginColumn<PluginRow> {
 
@@ -18,7 +19,7 @@ public class StatusColumn extends AbstractPluginColumn<PluginRow> {
         super("Status");
         this.setCellValueFactory(cell ->
                 new SimpleObjectProperty<>(cell.getValue()));
-        this.setComparator(Comparator.comparing(row -> row.status().ordinal()));
+        this.setComparator(Comparator.comparingInt(row -> row.status().sortRank()));
         setPrefWidth(140);
         setCellFactory(col -> new TableCell<>() {
             private final Label pill = new Label();
@@ -37,10 +38,11 @@ public class StatusColumn extends AbstractPluginColumn<PluginRow> {
                     return;
                 }
                 pill.setText(row.status().text);
-                pill.getStyleClass().removeAll("pill-none", "pill-installed", "pill-update");
+                pill.getStyleClass().removeAll("pill-none", "pill-installed", "pill-update", "pill-unavailable");
                 switch (row.status()) {
                     case INSTALLED -> pill.getStyleClass().add("pill-installed");
                     case UPDATE_AVAILABLE -> pill.getStyleClass().add("pill-update");
+                    case UNAVAILABLE -> pill.getStyleClass().add("pill-unavailable");
                     default -> pill.getStyleClass().add("pill-none");
                 }
                 setGraphic(pill);

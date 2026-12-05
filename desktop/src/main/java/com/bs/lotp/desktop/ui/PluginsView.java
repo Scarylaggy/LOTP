@@ -1,6 +1,7 @@
 package com.bs.lotp.desktop.ui;
 
 import com.bs.lotp.desktop.feed.PluginFeedService;
+import com.bs.lotp.desktop.feed.PluginHistoryService;
 import com.bs.lotp.desktop.local.InstalledStore;
 import com.bs.lotp.desktop.local.PluginInstaller;
 import com.bs.lotp.desktop.settings.PluginPaths;
@@ -22,10 +23,11 @@ public class PluginsView {
     public PluginsView(
             Stage owner,
             PluginFeedService feed,
+            PluginHistoryService history,
             PluginInstaller installer,
             InstalledStore store,
             PluginPaths paths) {
-        this.presenter = new PluginBrowserPresenter(owner, feed, installer, store, paths);
+        this.presenter = new PluginBrowserPresenter(owner, feed, history, installer, store, paths);
     }
 
     public UiTheme currentTheme() {

@@ -1,7 +1,9 @@
 package com.bs.lotp.desktop.ui.browser;
 
+import com.bs.lotp.desktop.feed.PluginHistoryService.HistoryEntry;
 import com.bs.lotp.desktop.ui.plugintable.PluginRow;
 import com.bs.lotp.desktop.ui.plugintable.PluginTableModel;
+import javafx.beans.property.SimpleStringProperty;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
@@ -16,6 +18,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Passive view of the plugin browser: builds every control and forwards UI
@@ -32,6 +35,7 @@ public class PluginBrowserView {
             Runnable onInstall,
             Runnable onUpdate,
             Runnable onUninstall,
+            Runnable onHistory,
             Runnable onChooseFolder,
             Runnable onThemeToggle,
             Consumer<String> onSearchQuery,
@@ -49,6 +53,9 @@ public class PluginBrowserView {
             }
             if (onUninstall == null) {
                 onUninstall = () -> {};
+            }
+            if (onHistory == null) {
+                onHistory = () -> {};
             }
             if (onChooseFolder == null) {
                 onChooseFolder = () -> {};
@@ -72,6 +79,7 @@ public class PluginBrowserView {
     private final TextArea detail = new TextArea();
     private final Button installBtn = new Button("⬇ Install");
     private final Button updateBtn = new Button("⬆ Update");
+    private final Button historyBtn = new Button("History");
     private final Button uninstallBtn = new Button("Uninstall");
     private final Button themeBtn = new Button();
     private final ComboBox<String> categoryBox = new ComboBox<>();
@@ -137,10 +145,13 @@ public class PluginBrowserView {
         updateBtn.getStyleClass().add("accent-button");
         updateBtn.setOnAction(e -> handlers.onUpdate().run());
 
+        historyBtn.getStyleClass().add("ghost-button");
+        historyBtn.setOnAction(e -> handlers.onHistory().run());
+
         uninstallBtn.getStyleClass().add("danger-button");
         uninstallBtn.setOnAction(e -> handlers.onUninstall().run());
 
-        HBox actions = new HBox(8, installBtn, updateBtn, uninstallBtn);
+        HBox actions = new HBox(8, installBtn, updateBtn, historyBtn, uninstallBtn);
         actions.setAlignment(Pos.CENTER_LEFT);
 
         VBox card = new VBox(8, detailTitle, detail, actions);
@@ -176,10 +187,12 @@ public class PluginBrowserView {
         detail.setText(description);
     }
 
-    public void setActionsEnabled(boolean canInstall, boolean canUpdate, boolean canUninstall) {
+    public void setActionsEnabled(
+            boolean canInstall, boolean canUpdate, boolean canUninstall, boolean canHistory) {
         installBtn.setDisable(!canInstall);
         updateBtn.setDisable(!canUpdate);
         uninstallBtn.setDisable(!canUninstall);
+        historyBtn.setDisable(!canHistory);
     }
 
     public void setThemeToggleText(String text) {
@@ -222,6 +235,58 @@ public class PluginBrowserView {
     }
 
     /**
+     * Version-history picker. Returns the chosen archive entry, if any.
+     */
+    public Optional<HistoryEntry> chooseHistoryVersion(String pluginName, List<HistoryEntry> entries) {
+        if (entries.isEmpty()) {
+            Alert info = new Alert(Alert.AlertType.INFORMATION);
+            info.setTitle("LOTP");
+            info.setHeaderText("No older versions of " + pluginName);
+            info.setContentText("lotrointerface.com does not list any archived versions for this plugin.");
+            styleDialog(info);
+            info.showAndWait();
+            return Optional.empty();
+        }
+
+        Dialog<HistoryEntry> dialog = new Dialog<>();
+        dialog.setTitle("LOTP — Version history");
+        dialog.setHeaderText("Install an older version of " + pluginName);
+        if (owner != null) {
+            dialog.initOwner(owner);
+        }
+        dialog.setResizable(true);
+
+        TableView<HistoryEntry> table = new TableView<>();
+        table.getStyleClass().add("plugin-table");
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        table.getColumns().add(historyColumn("Version", 90, HistoryEntry::version));
+        table.getColumns().add(historyColumn("File name", 260, HistoryEntry::fileName));
+        table.getColumns().add(historyColumn("Size", 100, HistoryEntry::sizeText));
+        table.getColumns().add(historyColumn("Date", 180, HistoryEntry::dateText));
+        table.getItems().setAll(entries);
+        table.getSelectionModel().selectFirst();
+        table.setPrefWidth(640);
+        table.setPrefHeight(380);
+        table.setMinWidth(420);
+        table.setMinHeight(220);
+        dialog.getDialogPane().setPrefWidth(680);
+        dialog.getDialogPane().setPrefHeight(520);
+        dialog.getDialogPane().setContent(table);
+
+        ButtonType installType = new ButtonType("Install", ButtonType.OK.getButtonData());
+        dialog.getDialogPane().getButtonTypes().setAll(installType, ButtonType.CANCEL);
+        dialog.setResultConverter(button -> button == installType
+                ? table.getSelectionModel().getSelectedItem()
+                : null);
+        styleDialog(dialog.getDialogPane());
+        Node installButton = dialog.getDialogPane().lookupButton(installType);
+        if (installButton != null) {
+            installButton.getStyleClass().add("primary-button");
+        }
+        return dialog.showAndWait();
+    }
+
+    /**
      * Error dialog; themed like the main scene.
      */
     public void showError(String action, String message) {
@@ -233,12 +298,25 @@ public class PluginBrowserView {
         alert.showAndWait();
     }
 
+    private static TableColumn<HistoryEntry, String> historyColumn(
+            String title, double width, Function<HistoryEntry, String> value) {
+        TableColumn<HistoryEntry, String> column = new TableColumn<>(title);
+        column.setCellValueFactory(cell ->
+                new SimpleStringProperty(value.apply(cell.getValue())));
+        column.setPrefWidth(width);
+        return column;
+    }
+
     private void styleDialog(Alert alert) {
+        styleDialog(alert.getDialogPane());
+    }
+
+    private void styleDialog(DialogPane pane) {
         Scene scene = owner == null ? null : owner.getScene();
-        if (alert.getDialogPane() != null && scene != null && !scene.getStylesheets().isEmpty()) {
-            alert.getDialogPane().getStylesheets().setAll(scene.getStylesheets());
+        if (pane != null && scene != null && !scene.getStylesheets().isEmpty()) {
+            pane.getStylesheets().setAll(scene.getStylesheets());
         }
-        Node graphic = alert.getDialogPane() != null ? alert.getDialogPane().getGraphic() : null;
+        Node graphic = pane == null ? null : pane.getGraphic();
         if (graphic != null) {
             graphic.setStyle("-fx-background-color: transparent;");
         }
