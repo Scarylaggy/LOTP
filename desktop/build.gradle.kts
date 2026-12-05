@@ -10,7 +10,7 @@ plugins {
 }
 
 group = "com.bs"
-version = "1.0.3-SNAPSHOT"
+version = "1.0.4-Snapshot"
 
 java {
     toolchain {
